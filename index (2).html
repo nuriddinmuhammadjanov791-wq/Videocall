@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Video qo'ng'iroq</title>
+<style>
+  :root { --bg:#0f1720; --card:#17212c; --accent:#2aabee; --danger:#e5484d; --text:#fff; }
+  * { box-sizing:border-box; margin:0; }
+  html,body { height:100%; background:var(--bg); color:var(--text); font-family:system-ui,sans-serif; }
+  button { cursor:pointer; border:0; color:var(--text); font-family:inherit; }
+
+  #join { height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:20px; text-align:center; }
+  #join h1 { font-size:26px; }
+  #join input { width:min(320px,100%); padding:14px; border-radius:12px; border:0; background:var(--card); color:var(--text); font-size:16px; text-align:center; }
+  #join button { width:min(320px,100%); padding:14px; border-radius:12px; background:var(--accent); font-size:16px; font-weight:600; }
+  #msg { color:#9fb0c0; font-size:14px; min-height:20px; }
+  .hint { color:#9fb0c0; font-size:13px; }
+
+  #call { display:none; height:100%; position:relative; }
+  #grid { position:absolute; inset:0; display:grid; gap:4px; padding:4px 4px 96px; grid-template-columns:1fr; grid-auto-rows:1fr; padding-top:calc(4px + env(safe-area-inset-top)); }
+  #grid[data-n="2"] { grid-template-rows:1fr 1fr; }
+  #grid[data-n="3"], #grid[data-n="4"] { grid-template-columns:1fr 1fr; }
+  @media (orientation:landscape) {
+    #grid[data-n="2"] { grid-template-columns:1fr 1fr; grid-template-rows:1fr; }
+    #grid[data-n="3"], #grid[data-n="4"] { grid-template-columns:repeat(2,1fr); }
+  }
+  .tile { position:relative; background:#000; border-radius:12px; overflow:hidden; min-height:0; }
+  .tile video { width:100%; height:100%; object-fit:cover; }
+  .tile.me video { transform:scaleX(-1); }
+  .tile.me.screen video { transform:none; object-fit:contain; }
+  .tile .label { position:absolute; left:8px; bottom:8px; background:rgba(0,0,0,.55); padding:3px 9px; border-radius:8px; font-size:12px; }
+  #status { position:absolute; top:calc(12px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); background:rgba(0,0,0,.65); padding:8px 14px; border-radius:10px; font-size:14px; z-index:3; white-space:nowrap; }
+  #count { position:absolute; top:calc(12px + env(safe-area-inset-top)); right:12px; background:rgba(0,0,0,.65); padding:6px 10px; border-radius:10px; font-size:13px; z-index:3; }
+  #controls { position:absolute; bottom:calc(20px + env(safe-area-inset-bottom)); left:0; right:0; display:flex; justify-content:center; gap:10px; z-index:3; }
+  #controls button { width:50px; height:50px; border-radius:50%; background:rgba(40,52,66,.95); font-size:20px; }
+  #audioPanel { display:none; position:absolute; left:12px; right:12px; bottom:calc(86px + env(safe-area-inset-bottom)); max-width:420px; margin:0 auto; background:rgba(23,33,44,.97); border-radius:14px; padding:14px; z-index:5; flex-direction:column; gap:12px; }
+  #audioPanel.open { display:flex; }
+  #audioPanel label { display:flex; flex-direction:column; gap:6px; font-size:13px; color:#9fb0c0; }
+  #audioPanel select { padding:10px; border-radius:10px; border:0; background:#0f1720; color:#fff; font-size:15px; }
+  #audioPanel .note { font-size:12px; color:#9fb0c0; }
+  #audioClose { padding:10px; border-radius:10px; background:var(--accent); font-size:15px; font-weight:600; }
+  #controls button.off { background:var(--danger); }
+  #controls #hang { background:var(--danger); }
+</style>
+</head>
+<body>
+
+<div id="join">
+  <h1>📹 Guruh video qo'ng'iroq</h1>
+  <input id="room" placeholder="Xona kodi (bo'sh qolsa avtomatik)" autocomplete="off">
+  <button id="joinBtn">Kirish</button>
+  <p id="msg"></p>
+  <p class="hint">Havolani nusxalab yuboring, 4 kishigacha qo'shila oladi.</p>
+</div>
+
+<div id="call">
+  <div id="grid" data-n="1"></div>
+  <div id="status">Boshqalar kutilmoqda…</div>
+  <div id="count">👥 1/4</div>
+  <div id="audioPanel">
+    <label>🎤 Mikrofon<select id="micSel"></select></label>
+    <label id="spkWrap">🔊 Dinamik / quloqchin<select id="spkSel"></select></label>
+    <p class="note">Bluetooth quloqchinni avval telefonga ulang. Ro'yxatda ko'rinmasa, uni qayta ulab, shu oynani qayta oching.</p>
+    <button id="audioClose">Yopish</button>
+  </div>
+  <div id="controls">
+    <button id="micBtn" title="Mikrofon">🎤</button>
+    <button id="camBtn" title="Kamera">📷</button>
+    <button id="shareBtn" title="Ekran ulashish">🖥️</button>
+    <button id="audioBtn" title="Quloqchin / mikrofon">🎧</button>
+    <button id="copyBtn" title="Havolani nusxalash">🔗</button>
+    <button id="hang" title="Chiqish">📞</button>
+  </div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+
+const rtcConfig = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' }
+  ]
+};
+
+let socket, localStream, roomId, myId;
+const peers = {}; // id -> { pc, tile, video }
+let chain = Promise.resolve();
+
+if (location.hash.length > 1) $('room').value = decodeURIComponent(location.hash.slice(1));
+
+$('joinBtn').onclick = start;
+$('room').addEventListener('keydown', (e) => { if (e.key === 'Enter') start(); });
+
+function randomId() {
+  const a = new Uint8Array(5);
+  crypto.getRandomValues(a);
+  return Array.from(a, (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 8);
+}
+
+async function start() {
+  roomId = $('room').value.trim() || randomId();
+
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: { echoCancellation: true, noiseSuppression: true }
+    });
+  } catch (e) {
+    $('msg').textContent = 'Kamera/mikrofonga ruxsat berilmadi (HTTPS kerak).';
+    return;
+  }
+
+  $('join').style.display = 'none';
+  $('call').style.display = 'block';
+  if (!navigator.mediaDevices.getDisplayMedia) $('shareBtn').style.display = 'none';
+  location.hash = encodeURIComponent(roomId);
+
+  addTile('me', 'Siz', localStream, true);
+  refreshDevices();
+  if (navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', refreshDevices);
+
+  socket = io();
+  socket.on('connect', () => socket.emit('join', roomId));
+  socket.on('full', () => { alert('Bu xona to\'lgan (4 kishi).'); location.reload(); });
+
+  // Xonaga kirdik: mavjud har bir odamga biz offer yuboramiz
+  socket.on('joined', ({ id, peers: list }) => {
+    myId = id;
+    list.forEach((pid) => enqueue(() => callPeer(pid)));
+    refresh();
+  });
+
+  socket.on('signal', (msg) => enqueue(() => handleSignal(msg)));
+  socket.on('peer-left', (id) => removePeer(id));
+}
+
+function enqueue(fn) { chain = chain.then(fn).catch((e) => console.error(e)); }
+
+/* ---------- Ekran tarkibi ---------- */
+function addTile(id, label, stream, isMe) {
+  let tile = document.getElementById('tile-' + id);
+  if (!tile) {
+    tile = document.createElement('div');
+    tile.id = 'tile-' + id;
+    tile.className = 'tile' + (isMe ? ' me' : '');
+    const v = document.createElement('video');
+    v.autoplay = true; v.playsInline = true; v.muted = !!isMe;
+    const l = document.createElement('div');
+    l.className = 'label'; l.textContent = label;
+    tile.append(v, l);
+    $('grid').appendChild(tile);
+  }
+  if (stream) tile.querySelector('video').srcObject = stream;
+  if (!isMe) applySink();
+  refresh();
+  return tile;
+}
+
+function refresh() {
+  const n = $('grid').children.length;
+  $('grid').dataset.n = Math.min(n, 4);
+  $('count').textContent = '👥 ' + n + '/4';
+  $('status').style.display = n <= 1 ? 'block' : 'none';
+}
+
+/* ---------- WebRTC (har bir juft uchun alohida ulanish) ---------- */
+function createPC(pid) {
+  if (peers[pid]) peers[pid].pc.close();
+  const pc = new RTCPeerConnection(rtcConfig);
+  localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
+
+  const n = Object.keys(peers).length + 2;
+  const tile = addTile(pid, 'Ishtirokchi', null, false);
+  peers[pid] = { pc, tile };
+
+  pc.ontrack = (e) => { tile.querySelector('video').srcObject = e.streams[0]; applySink(); };
+  pc.onicecandidate = (e) => {
+    if (e.candidate) socket.emit('signal', { to: pid, data: { candidate: e.candidate } });
+  };
+  pc.onconnectionstatechange = () => {
+    const lbl = tile.querySelector('.label');
+    if (pc.connectionState === 'connected') lbl.textContent = 'Ishtirokchi';
+    if (pc.connectionState === 'failed') lbl.textContent = 'Ulanmadi';
+  };
+  return pc;
+}
+
+async function callPeer(pid) {
+  const pc = createPC(pid);
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  socket.emit('signal', { to: pid, data: { description: pc.localDescription } });
+}
+
+async function handleSignal({ from, data }) {
+  const { description, candidate } = data;
+  if (description) {
+    if (description.type === 'offer') {
+      const pc = createPC(from);
+      await pc.setRemoteDescription(description);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      socket.emit('signal', { to: from, data: { description: pc.localDescription } });
+    } else if (peers[from]) {
+      await peers[from].pc.setRemoteDescription(description);
+    }
+  } else if (candidate && peers[from]) {
+    try { await peers[from].pc.addIceCandidate(candidate); } catch (e) { console.warn(e); }
+  }
+}
+
+function removePeer(id) {
+  if (peers[id]) { peers[id].pc.close(); delete peers[id]; }
+  const tile = document.getElementById('tile-' + id);
+  if (tile) tile.remove();
+  refresh();
+}
+
+/* ---------- Boshqaruv ---------- */
+$('micBtn').onclick = () => toggle('audio', $('micBtn'), '🎤', '🔇');
+$('camBtn').onclick = () => toggle('video', $('camBtn'), '📷', '🚫');
+function toggle(kind, btn, onIcon, offIcon) {
+  const track = localStream && localStream.getTracks().find((t) => t.kind === kind);
+  if (!track) return;
+  track.enabled = !track.enabled;
+  btn.classList.toggle('off', !track.enabled);
+  btn.textContent = track.enabled ? onIcon : offIcon;
+}
+
+let sharing = false;
+async function replaceVideoTrack(track) {
+  for (const id in peers) {
+    const sender = peers[id].pc.getSenders().find((s) => s.track && s.track.kind === 'video');
+    if (sender) await sender.replaceTrack(track);
+  }
+}
+$('shareBtn').onclick = async () => {
+  if (!sharing) {
+    try {
+      const screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      const track = screen.getVideoTracks()[0];
+      await replaceVideoTrack(track);
+      const t = document.getElementById('tile-me');
+      t.classList.add('screen');
+      t.querySelector('video').srcObject = screen;
+      sharing = true;
+      $('shareBtn').classList.add('off');
+      track.onended = stopShare;
+    } catch (e) {}
+  } else stopShare();
+};
+async function stopShare() {
+  if (!sharing) return;
+  await replaceVideoTrack(localStream.getVideoTracks()[0]);
+  const t = document.getElementById('tile-me');
+  t.classList.remove('screen');
+  t.querySelector('video').srcObject = localStream;
+  sharing = false;
+  $('shareBtn').classList.remove('off');
+}
+
+/* ---------- Quloqchin / mikrofon tanlash ---------- */
+let sinkId = '';
+
+function fillSelect(sel, list, current, name) {
+  sel.innerHTML = '';
+  list.forEach((d, i) => {
+    const o = document.createElement('option');
+    o.value = d.deviceId;
+    o.textContent = d.label || (name + ' ' + (i + 1));
+    if (d.deviceId === current) o.selected = true;
+    sel.appendChild(o);
+  });
+}
+
+async function refreshDevices() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const track = localStream && localStream.getAudioTracks()[0];
+    const curMic = track && track.getSettings().deviceId;
+    fillSelect($('micSel'), devs.filter((d) => d.kind === 'audioinput'), curMic, 'Mikrofon');
+    const outs = devs.filter((d) => d.kind === 'audiooutput');
+    const canSink = 'setSinkId' in HTMLMediaElement.prototype && outs.length > 0;
+    $('spkWrap').style.display = canSink ? 'flex' : 'none';
+    if (canSink) fillSelect($('spkSel'), outs, sinkId, 'Dinamik');
+  } catch (e) { console.warn(e); }
+}
+
+function applySink() {
+  if (!sinkId) return;
+  document.querySelectorAll('.tile:not(.me) video').forEach((v) => {
+    if (v.setSinkId) v.setSinkId(sinkId).catch(() => {});
+  });
+}
+
+$('audioBtn').onclick = async () => {
+  await refreshDevices();
+  $('audioPanel').classList.toggle('open');
+};
+$('audioClose').onclick = () => $('audioPanel').classList.remove('open');
+
+$('micSel').onchange = async () => {
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({
+      audio: { deviceId: { exact: $('micSel').value }, echoCancellation: true, noiseSuppression: true }
+    });
+    const nt = s.getAudioTracks()[0];
+    const old = localStream.getAudioTracks()[0];
+    nt.enabled = old ? old.enabled : true;
+    for (const id in peers) {
+      const sender = peers[id].pc.getSenders().find((x) => x.track && x.track.kind === 'audio');
+      if (sender) await sender.replaceTrack(nt);
+    }
+    if (old) { localStream.removeTrack(old); old.stop(); }
+    localStream.addTrack(nt);
+  } catch (e) {
+    alert('Mikrofonni almashtirib bo\'lmadi');
+    refreshDevices();
+  }
+};
+
+$('spkSel').onchange = () => { sinkId = $('spkSel').value; applySink(); };
+
+$('copyBtn').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(location.href);
+    $('copyBtn').textContent = '✅';
+    setTimeout(() => ($('copyBtn').textContent = '🔗'), 1500);
+  } catch (e) { prompt('Havola:', location.href); }
+};
+
+$('hang').onclick = () => {
+  Object.keys(peers).forEach(removePeer);
+  localStream && localStream.getTracks().forEach((t) => t.stop());
+  socket && socket.disconnect();
+  location.href = location.pathname;
+};
+</script>
+</body>
+</html>
